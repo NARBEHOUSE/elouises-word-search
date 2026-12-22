@@ -845,7 +845,7 @@ class WordSearchGame {
                     <li><b>1. Pick a row.</b> The board starts quiet, and your first press moves to the top row. The scan then works down one row at a time. Select the row your word starts in.</li>
                     <li><b>2. Pick a letter.</b> The scan moves across that row. Select the first letter of your word.</li>
                     <li><b>3. Aim.</b> Picking a letter does not choose a direction yet. Press again and an arrow appears, spinning all the way around your letter. Select it when it points the way your word runs &mdash; words hide sideways, up, down, diagonally, and spelled backwards.</li>
-                    <li><b>4. Stretch it out.</b> Each press adds one more letter in that direction. The moment the lit letters spell a word from the list it is claimed for you &mdash; there is nothing to confirm.</li>
+                    <li><b>4. Stretch it out.</b> Scan the lengths of words still on the list that fit in that direction. The moment the lit letters spell a word from the list it is claimed for you &mdash; there is nothing to confirm.</li>
                 </ul>
                 <p style="margin: 1vh 0 0 0;">Enter still works as a check: press it on a run you think is right and you will be told whether it is on the list.</p>
                 <h3>Two switches</h3>
@@ -1347,6 +1347,7 @@ class WordSearchGame {
     // --- Phase machinery ---
     enterPhase(phase, silent = false) {
         this.phase = phase;
+        this.previewLength = 0;
         // Row and aim both open at rest: index -1 means nothing is highlighted
         // yet. For rows that puts the first press on the top row instead of
         // skipping past it; for aiming it means picking a letter does not
@@ -1391,8 +1392,9 @@ class WordSearchGame {
             return list;
         }
 
-        const list = [];
-        for (let n = 2; n <= this.maxExtend(); n++) list.push({ type: 'len', n });
+        // A two-cell direction preview is useful, but it can never score.
+        // Every selectable length must fit and belong to an unfinished word.
+        const list = this.availableLengths().map(n => ({ type: 'len', n }));
         list.push({ type: 'back' });
         return list;
     }
@@ -1408,7 +1410,12 @@ class WordSearchGame {
         const list = this.getPhaseList();
         const prev = this.phaseIndex >= 0 ? list[this.phaseIndex] : null;
 
-        if (this.phaseIndex < 0) {
+        if (this.phase === 'extend' && this.phaseIndex < 0 && this.previewLength) {
+            // A tap or drag can leave a prefix between two legal switch stops.
+            const at = list.findIndex(i => i.type === 'back' || i.n > this.previewLength);
+            this.phaseIndex = direction >= 0 ? at : this.cycleIndex(at, list.length, -1);
+            this.previewLength = 0;
+        } else if (this.phaseIndex < 0) {
             // Leaving the rest state: forward starts at the top, backward wraps
             // round to the bottom.
             this.phaseIndex = direction >= 0 ? 0 : list.length - 1;
@@ -1429,7 +1436,7 @@ class WordSearchGame {
 
         this.updateGameHighlights();
         this.renderPanel();
-        this.announcePhaseItem();
+        this.announcePhaseItem(prev);
 
         if (this.phase === 'extend' && next.type === 'len') this.tryAutoAccept();
     }
@@ -1471,10 +1478,6 @@ class WordSearchGame {
             this.dirIndex = item.dir;
             this.playSystemSound('step');
             this.enterPhase('extend');
-            this.phaseIndex = 0; // length 2
-            this.updateGameHighlights();
-            this.renderPanel();
-            this.announcePhaseItem();
             this.tryAutoAccept();
             return;
         }
@@ -1482,14 +1485,18 @@ class WordSearchGame {
         if (item.type === 'len') return this.submitSelection();
     }
 
-    announcePhaseItem() {
+    announcePhaseItem(previous) {
         const item = this.currentItem();
         if (!item) return;
 
         if (item.type === 'row') this.speak(this.rowSpeech(item.r));
         else if (item.type === 'cell') this.speak(this.grid[item.r][item.c]);
         else if (item.type === 'dir') this.speak(DIRECTIONS[item.dir].spoken);
-        else if (item.type === 'len') this.speak(this.grid[this.pathCell(item.n - 1).r][this.pathCell(item.n - 1).c]);
+        else if (item.type === 'len') {
+            // Read the letters between scan stops too, even when lengths skip.
+            const start = previous?.type === 'len' && previous.n < item.n ? previous.n : 1;
+            this.speak(this.currentPathLetters().slice(start).split('').join(', '));
+        }
         else if (item.type === 'back') this.speak('Back');
         else if (item.type === 'pause') this.speak('Pause menu');
         else if (item.type === 'readwords') {
@@ -1697,16 +1704,14 @@ class WordSearchGame {
 
     availableDirs() {
         const remaining = this.targets.filter(t => !t.found).map(t => t.word.length);
-        const minLen = remaining.length ? Math.min(...remaining) : 3;
-        const fits = this.allowedDirs.filter(d => this.runLength(this.startR, this.startC, d) >= minLen);
-        if (fits.length) return fits;
-        return this.allowedDirs.filter(d => this.runLength(this.startR, this.startC, d) >= 2);
+        const minLen = Math.max(3, Math.min(...remaining));
+        return this.allowedDirs.filter(d => this.runLength(this.startR, this.startC, d) >= minLen);
     }
 
-    maxExtend() {
+    availableLengths() {
+        const room = this.runLength(this.startR, this.startC, this.dirIndex);
         const remaining = this.targets.filter(t => !t.found).map(t => t.word.length);
-        const longest = remaining.length ? Math.max(...remaining) : this.gridSize;
-        return Math.max(2, Math.min(this.runLength(this.startR, this.startC, this.dirIndex), longest));
+        return [...new Set(remaining.filter(n => n >= 3 && n <= room))].sort((a, b) => a - b);
     }
 
     pathCell(i) {
@@ -1726,7 +1731,7 @@ class WordSearchGame {
         }
         if (this.phase === 'extend') {
             const item = this.currentItem();
-            const n = item && item.type === 'len' ? item.n : 1;
+            const n = item?.type === 'len' ? item.n : (!item && this.previewLength) || 1;
             return Array.from({ length: n }, (_, i) => this.pathCell(i));
         }
         return [];
@@ -2217,18 +2222,13 @@ class WordSearchGame {
     // the list. Returns false when that length is not reachable, leaving the
     // selection untouched.
     growRun(n) {
-        // getPhaseList() is keyed off this.phase, so the phase has to move before
-        // asking for it — otherwise aiming hands back directions, not lengths.
-        const prev = { phase: this.phase, index: this.phaseIndex };
+        // Preserve one-letter-at-a-time taps and continuous dragging. A partial
+        // run stays visible without becoming a choice that can cost a streak.
+        const lengths = this.availableLengths();
+        if (n < 2 || !lengths.some(length => n <= length)) return false;
         this.phase = 'extend';
-        const at = this.getPhaseList().findIndex(i => i.type === 'len' && i.n === n);
-        if (at === -1) {
-            this.phase = prev.phase;
-            this.phaseIndex = prev.index;
-            return false;
-        }
-
-        this.phaseIndex = at;
+        this.phaseIndex = lengths.indexOf(n);
+        this.previewLength = this.phaseIndex < 0 ? n : 0;
         this.playSystemSound('step');
         this.updateGameHighlights();
         this.renderPanel();
