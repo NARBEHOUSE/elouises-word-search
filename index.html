@@ -7,9 +7,18 @@
     <title>Elouise's Word Search</title>
     <link rel="icon" type="image/png" sizes="32x32" href="/bennyshub/images/favicon-32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="/bennyshub/images/favicon-16.png">
-    <link rel="stylesheet" href="style.css?v=2026.12.19.1">
+    <link rel="stylesheet" href="/bennyshub/shared/offline-vendor/fonts/atkinson.css">
+    <link rel="stylesheet" href="style.css?v=2026.12.22.1">
 </head>
 <body>
+    <div id="harbour" aria-hidden="true">
+        <div class="desk"></div>
+        <svg class="compass" viewBox="0 0 100 100">
+            <circle cx="50" cy="50" r="46"/><circle cx="50" cy="50" r="42" stroke-dasharray="1 3"/>
+            <path d="M50 4L58 42 96 50 58 58 50 96 42 58 4 50 42 42Z"/>
+            <path d="M50 50L50 4 42 42ZM50 50L96 50 58 42ZM50 50L50 96 58 58ZM50 50L4 50 42 58Z" fill="currentColor"/>
+        </svg>
+    </div>
     <div id="game-container">
         <div id="main-content"></div>
     </div>
@@ -17,7 +26,7 @@
     <script src="/bennyshub/shared/platform.js"></script>
     <script src="/bennyshub/shared/scan-status-badge.js"></script>
     <script src="/bennyshub/shared/choice-scan.js"></script>
-<script src="/bennyshub/shared/choice-scan-adapter.js"></script>
+    <script src="/bennyshub/shared/choice-scan-adapter.js"></script>
     <link rel="stylesheet" href="/bennyshub/shared/scan-status-badge.css">
     <script src="/bennyshub/shared/voice-manager.js"></script>
     <script src="/bennyshub/shared/communication-channel.js"></script>
@@ -25,6 +34,6 @@
     <script src="/bennyshub/shared/ios-audio-fix.js"></script>
     <script src="/bennyshub/shared/safe-audio.js"></script>
     <script src="/bennyshub/shared/scan-manager.js"></script>
-    <script src="game.js?v=2026.12.19.1"></script>
+    <script src="game.js?v=2026.12.22.1"></script>
 </body>
 </html>

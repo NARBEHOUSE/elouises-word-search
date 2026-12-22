@@ -98,6 +98,9 @@ class WordSearchGame {
         this.aimAngle = 0;
 
         this.settings = {
+            reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+            contrast: false,
+            sound: true,
             themeIndex: 0,
             tts: true,
             autoScan: false,
@@ -145,9 +148,10 @@ class WordSearchGame {
     // every scan tick and every letter, so timbre matters more than level: the
     // old square blip was the same loudness but wore thin fast.
     playSystemSound(type) {
-        if (!window.SafeAudio) return;
+        if (!this.settings.sound || !window.SafeAudio) return;
         const map = { step: 'tick', found: 'chime', miss: 'nudge', win: 'win', hint: 'pop' };
-        const vol = { step: 0.6, found: 0.7, miss: 0.55, win: 0.65, hint: 0.7 };
+        // Under the TTS voice (2026-12-08): win was 0.65.
+        const vol = { step: 0.6, found: 0.7, miss: 0.55, win: 0.19, hint: 0.7 };
         const name = map[type];
         if (name) window.SafeAudio.play(name, vol[type] === undefined ? 0.7 : vol[type]);
     }
@@ -206,7 +210,7 @@ class WordSearchGame {
     }
 
     prefersReducedMotion() {
-        return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        return this.settings.reduced || this.settings.contrast;
     }
 
     startMenuBackdrop() {
@@ -300,7 +304,15 @@ class WordSearchGame {
     loadSettings() {
         try {
             const s = localStorage.getItem('elouise_wordsearch_settings');
-            if (s) Object.assign(this.settings, JSON.parse(s));
+            // Import only current preferences. Older records may also include
+            // a retired board style or lack newer accessibility settings.
+            const saved = s && JSON.parse(s);
+            if (saved) for (const [key, initial] of Object.entries(this.settings)) {
+                if (typeof initial === typeof saved[key]) this.settings[key] = saved[key];
+            }
+            for (const [key,list] of [['difficultyIndex',difficulties],['scanSpeedIndex',scanSpeeds],['themeIndex',themes],['highlightColorIndex',highlightColors]]) {
+                if (!Number.isInteger(this.settings[key]) || !list[this.settings[key]]) this.settings[key] = key.startsWith('difficulty') ? 1 : 0;
+            }
             if (this.settings.scanSpeedIndex >= scanSpeeds.length) this.settings.scanSpeedIndex = 1;
             if (this.settings.difficultyIndex >= difficulties.length) this.settings.difficultyIndex = 1;
         } catch (e) { console.error(e); }
@@ -315,11 +327,20 @@ class WordSearchGame {
 
     applyTheme() {
         const t = themes[this.settings.themeIndex];
-        document.body.style.background = t.bg;
+        const body = document.body;
+        body.style.setProperty('--sky', t.bg);
+        body.dataset.theme = String(this.settings.themeIndex);
+        body.classList.add('immersive');
+        body.classList.toggle('contrast', this.settings.contrast);
+        body.classList.toggle('still', this.prefersReducedMotion());
+        if (this.bgActive) { this.stopMenuBackdrop(); this.startMenuBackdrop(); }
         document.documentElement.style.setProperty('--theme-highlight', t.highlight);
 
         const hc = highlightColors[this.settings.highlightColorIndex];
-        const val = hc.val === 'var(--theme-highlight)' ? t.highlight : hc.val;
+        const val = this.settings.contrast ? '#ffeb44' : hc.val === 'var(--theme-highlight)' ? t.highlight : hc.val;
+        const [r,g,b] = val.match(/[0-9a-f]{2}/gi).map(c=>parseInt(c,16)/255).map(v=>v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4);
+        document.documentElement.style.setProperty('--marker-ink', .2126*r+.7152*g+.0722*b > .18 ? '#061a2b' : '#fff');
+        document.body.classList.toggle('solid',this.settings.highlightStyle === 'full');
         document.documentElement.style.setProperty('--highlight-color', val);
 
         if ((this.settings.highlightStyle || 'outline') === 'outline') {
@@ -350,6 +371,7 @@ class WordSearchGame {
         // the hub or another tab reaches a game already running.
         if (window.NarbeScanManager) {
             window.NarbeScanManager.subscribe(() => {
+                if (this.state.mode === 'settings') this.renderSettingsMenu();
                 if (window.NarbeScanManager.getSettings().autoScan) this.startAutoScan();
                 else this.stopAutoScan();
             });
@@ -384,7 +406,9 @@ class WordSearchGame {
     // --- Word list sources ---
     getAvailableSources() {
         const sources = [{ id: 'online_default', type: 'online', name: 'Built In' }];
-        for (let i = 0; i < localStorage.length; i++) {
+        let count = 0;
+        try { count = localStorage.length; } catch { return sources; }
+        for (let i = 0; i < count; i++) {
             const key = localStorage.key(i);
             if (key && key.startsWith('wordsearch_list_')) {
                 sources.push({ id: key, type: 'local', name: key.replace('wordsearch_list_', '') });
@@ -716,22 +740,24 @@ class WordSearchGame {
     // --- Menus ---
     showMainMenu() {
         this.state.mode = 'menu';
-        this.state.menuIndex = -1; // Nothing highlighted until first Space
+        this.state.menuIndex = -1;
         this.clearBankState();
         this.stopAutoScan();
         this.startMenuBackdrop();
         this.pauseOverlay.style.display = 'none';
-
         this.mainContent.innerHTML = `
-            <div class="menu-title">Elouise's Word Search</div>
-            <div id="menu-list" style="display:flex; flex-direction:column; align-items:center;">
-                <button class="menu-button" onclick="game.showPlayMenu()">Play Game</button>
-                <button class="menu-button" onclick="game.showHowTo()">How To Play</button>
-                <button class="menu-button" onclick="game.showSettingsMenu()">Settings</button>
-                <button class="menu-button" onclick="game.exitGame()">Exit</button>
-            </div>
-        `;
-        this.state.menuButtons = Array.from(document.querySelectorAll('#menu-list .menu-button'));
+            <h1 class="masthead" aria-label="Elouise's Word Search">
+                <span class="nameplate">Elouise’s</span>
+                <span class="lettermark" aria-hidden="true"><i>W</i><i>O</i><i>R</i><i>D</i></span>
+                <span class="search">Search</span>
+            </h1>
+            <div id="menu-list" class="home">
+                <button class="menu-button primary" onclick="game.showPlayMenu()"><svg viewBox="0 0 24 24"><path d="M6 3v18l14-9Z" fill="currentColor"/></svg>Play Game</button>
+                <button class="menu-button" onclick="game.showHowTo()"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.25"/></svg>How to Play</button>
+                <button class="menu-button" onclick="game.showSettingsMenu()"><svg viewBox="0 0 24 24"><path d="M3 6h6m6 0h6M3 18h10m6 0h2"/><circle cx="12" cy="6" r="3"/><circle cx="16" cy="18" r="3"/></svg>Settings</button>
+                <button class="menu-button" onclick="game.exitGame()"><svg viewBox="0 0 24 24"><path d="M11 4H4v16h7m-1-8h12m-5-5 5 5-5 5"/></svg>Exit Game</button>
+            </div>`;
+        this.state.menuButtons = Array.from(this.mainContent.querySelectorAll('.menu-button'));
         this.updateMenuHighlights();
         this.speak("Elouise's Word Search. Main Menu.");
         this.startAutoScan();
@@ -750,17 +776,18 @@ class WordSearchGame {
     renderPlayMenu() {
         this.state.screen = 'play';
         const d = difficulties[this.settings.difficultyIndex];
-        const catLabel = this.categoryLabel();
+        const catLabel = this.esc(this.categoryLabel());
         this.mainContent.innerHTML = `
-            <div class="menu-title">Play Game</div>
-            <div id="menu-list" style="display:flex; flex-direction:column; align-items:center;">
-                <button class="menu-button" onclick="game.toggleCategory()" data-spoken="Category: ${this.esc(catLabel)}">Category: ${this.esc(catLabel)}</button>
-                <button class="menu-button" onclick="game.toggleDifficulty()" data-spoken="Difficulty ${d.label}. ${this.difficultyBlurb(d)}">Difficulty: ${d.label} &mdash; ${this.difficultyBlurb(d)}</button>
-                <button class="menu-button" onclick="game.startSelectedPuzzle()">Start Game</button>
+            <h1 class="menu-title">Play Game</h1>
+            <div id="menu-list" class="play-menu">
+                <button class="menu-button" onclick="game.toggleCategory()" data-spoken="Category: ${catLabel}">Category<strong>${catLabel}</strong></button>
+                <button class="menu-button" onclick="game.toggleDifficulty()" data-spoken="Difficulty ${d.label}. ${this.difficultyBlurb(d)}">Difficulty<strong>${d.label}</strong></button>
+                <div class="difficulty"><b>${d.size} × ${d.size}</b> · ${this.difficultyBlurb(d)}</div>
+                <button class="menu-button primary" onclick="game.startSelectedPuzzle()">Start Game</button>
                 <button class="menu-button" onclick="game.showMainMenu()">Back</button>
             </div>
         `;
-        this.state.menuButtons = Array.from(document.querySelectorAll('#menu-list .menu-button'));
+        this.state.menuButtons = Array.from(this.mainContent.querySelectorAll('.menu-button'));
         this.updateMenuHighlights();
     }
 
@@ -861,9 +888,21 @@ class WordSearchGame {
                 <button class="menu-button" style="width:40vw; font-size:3.2vmin;" onclick="game.showMainMenu()">Back</button>
             </div>
         `;
-        this.state.menuButtons = Array.from(document.querySelectorAll('#menu-list .menu-button'));
+        // Each line is an ordinary choice. Slow readers can hear any step
+        // again and the switch scan can reach the end of the guide.
+        const guide = this.mainContent.querySelector('.howto-body');
+        this.state.menuButtons = Array.from(guide.querySelectorAll('li,p')).map((line,i) => {
+            const button = document.createElement('button');
+            button.className = 'menu-button';
+            button.id = 'lesson-'+i;
+            button.innerHTML = line.innerHTML;
+            button.onclick = () => this.speak(button.textContent);
+            line.replaceChildren(button);
+            return button;
+        });
+        this.state.menuButtons.unshift(this.mainContent.querySelector('#menu-list .menu-button'));
         this.updateMenuHighlights();
-        this.speak('How to play. Pick a row, pick a letter, aim the arrow, then stretch out the word and press enter.');
+        this.speak('How to play. Pick a row, pick a letter, aim, then extend to the last letter. Space advances the instructions.');
         this.startAutoScan();
     }
 
@@ -893,43 +932,60 @@ class WordSearchGame {
     renderSettingsMenu() {
         this.state.screen = 'settings';
         const s = this.settings;
-
-        let currentAutoScan = s.autoScan;
-        let speedLabel = scanSpeeds[s.scanSpeedIndex].label;
-        let speedSpoken = scanSpeeds[s.scanSpeedIndex].spoken;
-        if (typeof NarbeScanManager !== 'undefined') {
-            currentAutoScan = NarbeScanManager.getSettings().autoScan;
-            const interval = NarbeScanManager.getScanInterval();
-            speedLabel = (interval / 1000) + 's';
-            speedSpoken = (interval / 1000) + ' seconds';
-        }
-
-        const ttsOn = window.NarbeVoiceManager
-            ? window.NarbeVoiceManager.getSettings().ttsEnabled : s.tts;
-        const hColor = highlightColors[s.highlightColorIndex];
-        const swatch = `background-color: ${hColor.val}; width: 3vmin; height: 3vmin; display: inline-block; vertical-align: middle; border: 2px solid white; box-shadow: 0 0 5px #000;`;
-        const d = difficulties[s.difficultyIndex];
-
+        const voice = window.NarbeVoiceManager;
+        const toggle = on => on ? 'On' : 'Off';
+        const chosen = voice.getVoiceDisplayName(voice.getCurrentVoice()) || 'Default';
+        const speed = NarbeScanManager.getScanInterval()/1000;
+        const scan = this.autoScanEnabled() ? 'On · One Switch' : 'Off · Two Switches';
+        const difficulty = difficulties[s.difficultyIndex].label;
+        const rows = [
+            ['toggleTTS()', 'Text to Speech', toggle(voice.getSettings().ttsEnabled)],
+            ['cycleVoice()', 'Voice', chosen],
+            ['toggleDisplay(\'reduced\')', 'Reduced Motion', toggle(s.reduced)],
+            ['toggleDisplay(\'contrast\')', 'High Contrast', toggle(s.contrast)],
+            ['toggleTheme()', 'Theme', themes[s.themeIndex].name],
+            ['toggleHighlightColor()', 'Highlight Color', highlightColors[s.highlightColorIndex].name],
+            ['toggleHighlightStyle()', 'Highlight Style', s.highlightStyle === 'outline' ? 'Outline' : 'Full'],
+            ['toggleRowLetters()', 'Read Row Letters', toggle(s.rowLetters), 'Manual scan. Read row letters. '+toggle(s.rowLetters)],
+            ['toggleDifficulty()', this.state.fromPause ? 'Next Difficulty' : 'Difficulty', difficulty],
+            ['toggleAutoScan()', 'Auto Scan', scan],
+            ['toggleScanSpeed()', 'Scan Speed', speed+' s', 'Scan speed. '+speed+' seconds'],
+            ['toggleDisplay(\'sound\')', 'Sound Effects', toggle(s.sound)],
+            ['toggleDataSource()', this.state.fromPause ? 'Next Word List' : 'Word List', this.getSourceLabel()],
+            ['uploadCustomFile()', 'Load File…'],
+            ['openEditor()', 'Open Word List Editor'],
+            ['clearGameData()', 'Clear Saved Lists and Scores'],
+            ['backFromSettings()', 'Back']
+        ];
         this.mainContent.innerHTML = `
-            <div class="menu-title" style="margin-bottom: 2vh; font-size: 6vmin;">Settings</div>
+            <h1 class="menu-title">Settings</h1>
             <div id="menu-list" class="grid-menu">
-                <button class="menu-button" onclick="game.toggleTheme()">Theme: ${themes[s.themeIndex].name}</button>
-                <button class="menu-button" onclick="game.toggleTTS()">TTS: ${ttsOn ? 'On' : 'Off'}</button>
-                <button class="menu-button" onclick="game.toggleAutoScan()">Auto Scan: ${currentAutoScan ? 'On' : 'Off'}</button>
-                <button class="menu-button" onclick="game.toggleScanSpeed()" data-spoken="Scan Speed: ${speedSpoken}">Speed: ${speedLabel}</button>
-                <button class="menu-button" onclick="game.toggleHighlightColor()" data-spoken="Highlight Color: ${hColor.name}">Color: <div class="color-swatch" style="${swatch}"></div></button>
-                <button class="menu-button" onclick="game.toggleHighlightStyle()">Style: ${s.highlightStyle === 'outline' ? 'Outline' : 'Full'}</button>
-                <button class="menu-button" onclick="game.toggleDifficulty()" data-spoken="Difficulty ${d.label}">Difficulty: ${d.label}</button>
-                <button class="menu-button" onclick="game.toggleRowLetters()" data-spoken="Read Row Letters: ${s.rowLetters ? 'On' : 'Off'}. Reads every letter in a row as you scan past it. Only with Auto Scan off.">Read Row Letters: ${s.rowLetters ? 'On' : 'Off'}</button>
-                <button class="menu-button" onclick="game.toggleDataSource()">Word List: ${this.esc(this.getSourceLabel())}</button>
-                <button class="menu-button" onclick="game.uploadCustomFile()">Load File...</button>
-                <button class="menu-button span-2" onclick="game.openEditor()">Open Word List Editor</button>
-                <button class="menu-button span-2" style="border: 2px solid #ff6666;" onclick="game.clearGameData()">Clear Saved Lists and Scores</button>
-                <button class="menu-button span-2" style="width:50%; margin:0 auto;" onclick="game.backFromSettings()">Back</button>
-            </div>
-        `;
-        this.state.menuButtons = Array.from(document.querySelectorAll('#menu-list .menu-button'));
+            ${rows.map(([action,label,value,spoken]) => {
+                const speech = spoken || (value ? label+'. '+value : label);
+                const dot = action === 'toggleHighlightColor()' ? '<i class="swatch"></i>' : '';
+                return '<button class="menu-button" onclick="game.'+action+'" data-spoken="'+this.esc(speech)+'"><span>'+label+'</span>'+
+                    (value ? '<strong>'+dot+this.esc(value)+'</strong>' : '')+'</button>';
+            }).join('')}
+            </div>`;
+        this.state.menuButtons = Array.from(this.mainContent.querySelectorAll('.menu-button'));
         this.updateMenuHighlights();
+    }
+
+    toggleDisplay(key) {
+        const s = this.settings;
+        if (!['reduced','contrast','sound'].includes(key)) return;
+        s[key] = !s[key];
+        this.saveSettings();
+        this.applyTheme();
+        this.renderSettingsMenu();
+        const button = this.state.menuButtons.find(el => el.getAttribute('onclick') === "game.toggleDisplay('"+key+"')");
+        this.speakButton(button);
+    }
+
+    cycleVoice() {
+        NarbeVoiceManager.cycleVoice();
+        this.renderSettingsMenu();
+        this.speak('Voice. '+NarbeVoiceManager.getVoiceDisplayName(NarbeVoiceManager.getCurrentVoice()));
     }
 
     toggleTheme() {
@@ -957,7 +1013,7 @@ class WordSearchGame {
         NarbeScanManager.setAutoScan(!NarbeScanManager.getSettings().autoScan);
         const on = NarbeScanManager.getSettings().autoScan;
         this.renderSettingsMenu();
-        this.speak('Auto Scan: ' + (on ? 'On' : 'Off'));
+        this.speak('Auto Scan. ' + (on ? 'On. One switch' : 'Off. Two switches'));
         if (on) this.startAutoScan();
         else this.stopAutoScan();
     }
@@ -1060,7 +1116,6 @@ class WordSearchGame {
                 this.state.mode = 'settings';
                 this.state.settingsIndex = -1;
                 this.renderSettingsMenu();
-                this.startAutoScan();
             }
         };
 
@@ -1085,7 +1140,6 @@ class WordSearchGame {
             this.state.mode = 'settings';
             this.state.settingsIndex = -1;
             this.renderSettingsMenu();
-            this.startAutoScan();
         }
     }
 
@@ -1104,6 +1158,10 @@ class WordSearchGame {
         this.settings.lastCategoryIndex = categoryIndex;
         this.saveSettings();
 
+        // A mid-round preference change applies to the next board. Scores and
+        // the board label must keep using the puzzle that was actually played.
+        this.puzzleDifficulty = difficulties[this.settings.difficultyIndex];
+        this.puzzleSource = this.settings.currentSourceId;
         this.categoryName = cat.name || 'Word Search';
         const d = difficulties[this.settings.difficultyIndex];
         this.allowedDirs = d.dirs.slice();
@@ -1231,11 +1289,13 @@ class WordSearchGame {
             }
         }
 
-        const d = difficulties[this.settings.difficultyIndex];
+        const d = this.puzzleDifficulty;
         this.mainContent.innerHTML = `
             <div id="game-header">
                 <span id="header-category">${this.esc(this.categoryName)}</span>
                 <span id="header-difficulty">${d.label}</span>
+                <span id="points"></span>
+                <button id="pause-button" onclick="game.showPauseMenu()"><span aria-hidden="true">Ⅱ</span> Pause</button>
             </div>
             <div id="play-area">
                 <div id="board-wrap">
@@ -1243,32 +1303,45 @@ class WordSearchGame {
                     <div id="aimer"><div class="shaft"></div><div class="head"></div></div>
                 </div>
                 <div id="side-panel">
-                    <div class="panel-card" id="word-bank-card" onclick="game.readWordBank()" style="cursor:pointer;">
-                        <div class="panel-heading" id="bank-heading"></div>
-                        <div id="word-list"></div>
-                    </div>
+                    <button id="word-bank-card" onclick="game.readWordBank()">
+                        <span id="bank-heading"></span>
+                        <span id="word-list"></span>
+                    </button>
+                    <div id="scan-prompt"></div>
                 </div>
             </div>
             <div id="result-message"></div>
-            <div id="pause-button" onclick="game.showPauseMenu()"><div class="bars"></div></div>
         `;
-
         this.renderPanel();
     }
 
     renderPanel() {
-        // The word bank is the only panel on screen, so progress rides along in
-        // its heading rather than taking a card of its own.
         const found = this.targets.filter(t => t.found).length;
         const heading = document.getElementById('bank-heading');
-        if (heading) heading.textContent = `Find These Words — ${found} of ${this.targets.length}`;
-
+        if (heading) heading.innerHTML = 'Word Bank <b>'+found+' / '+this.targets.length+'</b>';
+        const points = document.getElementById('points');
+        if (points) points.textContent = 'Score '+this.score;
         const wl = document.getElementById('word-list');
         if (wl) {
+            wl.classList.toggle('many', this.targets.length>10);
             wl.innerHTML = this.targets
-                .map((t, i) => `<span class="wl-word${t.found ? ' done' : ''}" id="wl-${i}">${t.word}</span>`)
+                .map((t, i) => `<span class="wl-word${t.found ? ' done' : ''}" id="wl-${i}">${this.esc(t.word)}</span>`)
                 .join('');
         }
+    }
+
+    paintPrompt(item) {
+        const prompt = document.getElementById('scan-prompt');
+        if (!prompt) return;
+        const words = this.currentPathLetters();
+        if (this.bankPark) prompt.textContent = 'Enter to keep scanning';
+        else if (item?.type === 'back') prompt.textContent = '← Back';
+        else if (item?.type === 'pause') prompt.textContent = 'Pause game';
+        else if (item?.type === 'readwords') prompt.textContent = 'Read the word bank';
+        else if (this.phase === 'row') prompt.textContent = item ? 'Row '+(item.r+1) : 'Pick a row';
+        else if (this.phase === 'cell') prompt.textContent = item ? 'Start with '+this.grid[item.r][item.c] : 'Pick a letter';
+        else if (this.phase === 'aim') prompt.textContent = item ? DIRECTIONS[item.dir].name : 'Pick a direction';
+        else prompt.textContent = words || 'Extend your word';
     }
 
     // --- Phase machinery ---
@@ -1567,6 +1640,7 @@ class WordSearchGame {
 
         // Parked: stay on the word bank, lit, and say so — silence from a
         // stopped scan is otherwise indistinguishable from a broken game.
+        if (this.bankPark) this.paintPrompt(null);
         if (this.bankPark) return this.speak('Paused. Press to keep scanning.');
 
         // Otherwise hand the highlight back to whatever the scan is really on,
@@ -1732,6 +1806,7 @@ class WordSearchGame {
         const pauseBtn = document.getElementById('pause-button');
         if (pauseBtn) pauseBtn.classList.toggle('highlight', !!item && item.type === 'pause');
 
+        this.paintPrompt(item);
         this.updateAimer();
     }
 
@@ -1740,7 +1815,7 @@ class WordSearchGame {
         if (!aimer) return;
 
         // Hidden until a direction has actually been asked for.
-        if (this.phase !== 'aim' || this.phaseIndex < 0) {
+        if (this.phase !== 'aim' || this.currentItem()?.type !== 'dir') {
             aimer.style.display = 'none';
             return;
         }
@@ -1749,14 +1824,14 @@ class WordSearchGame {
         const cellEl = document.getElementById(`c-${this.startR}-${this.startC}`);
         if (!wrap || !cellEl) return;
 
-        const wr = wrap.getBoundingClientRect();
-        const cr = cellEl.getBoundingClientRect();
-        const cx = cr.left - wr.left + cr.width / 2;
-        const cy = cr.top - wr.top + cr.height / 2;
-
+        // Use the board's local plane, before CSS perspective, for both axes.
+        // A screen-space rect would apply the tilt twice near the corners.
+        const size = cellEl.offsetWidth;
+        const cx = cellEl.offsetLeft + size / 2;
+        const cy = cellEl.offsetTop + cellEl.offsetHeight / 2;
         aimer.style.display = 'block';
-        aimer.style.left = (cx - cr.width * 0.45) + 'px';
-        aimer.style.top = (cy - cr.width * 0.45) + 'px';
+        aimer.style.left = (cx - size * .45) + 'px';
+        aimer.style.top = (cy - size * .45) + 'px';
         aimer.style.transform = `rotate(${this.aimAngle}deg)`;
     }
 
@@ -1894,6 +1969,7 @@ class WordSearchGame {
 
         this.resumeGame();
         this.playSystemSound('hint');
+        document.getElementById('result-message').textContent = pick.word + ' starts in row ' + (at.r + 1);
         this.speak(`Hint. ${pick.word} starts in row ${at.r + 1}.`);
     }
 
@@ -1927,7 +2003,7 @@ class WordSearchGame {
 
     // --- Scores ---
     getScoreKey() {
-        return `${this.settings.currentSourceId}|${this.categoryName}|${difficulties[this.settings.difficultyIndex].key}`;
+        return `${this.puzzleSource}|${this.categoryName}|${this.puzzleDifficulty.key}`;
     }
 
     loadBestScore() {
@@ -2170,12 +2246,13 @@ class WordSearchGame {
         this.pauseOverlay.innerHTML = `
             <div class="pause-title">PAUSED</div>
             <button class="menu-button" onclick="game.resumeGame()">Continue Game</button>
-            <button class="menu-button" onclick="game.callForHelp()">Help</button>
+            <button class="menu-button" onclick="game.callForHelp()">I Need Help</button>
             <button class="menu-button" onclick="game.showSettingsMenu(true)">Settings</button>
             <button class="menu-button" onclick="game.startPuzzle(${this.settings.lastCategoryIndex})">New Puzzle</button>
             <button class="menu-button" onclick="game.giveHint()">Give Hint</button>
             <button class="menu-button" onclick="game.revealSolution()">Show Answers</button>
             <button class="menu-button" onclick="game.showMainMenu()">Main Menu</button>
+            <button class="menu-button" onclick="game.exitGame()">Exit Game</button>
         `;
         this.state.pauseButtons = Array.from(this.pauseOverlay.getElementsByClassName('menu-button'));
         this.updatePauseHighlights();
@@ -2267,13 +2344,13 @@ class WordSearchGame {
 (function(){
  const P=WordSearchGame.prototype,rawSpeak=P.speak,rawSelect=P.triggerSelection,rawMove=P.moveScan,rawStart=P.startAutoScan,rawPaint=P.updateGameHighlights;
  const fields={menu:'menuIndex',settings:'settingsIndex',mode_select:'modeSelectIndex',howto:'modeSelectIndex',pause:'pauseIndex',complete:'pauseIndex',warning:'warningIndex'};
- function ensure(g){if(g._choiceAccess)return g._choiceAccess;const wrap=document.createElement('div'),status=document.createElement('div'),label=document.createElement('div');wrap.id='classic-scan-status';wrap.hidden=true;wrap.style.cssText='width:100%;flex-shrink:0;text-align:center;grid-column:1/-1';wrap.append(status,label);const css=document.createElement('style');css.textContent='#classic-scan-status[hidden]{display:none!important}[data-narbe-scan-paused],body[data-choice-state="paused"] .row-scan{outline:3px dotted var(--theme-highlight,#ffeb3b)!important}body[data-choice-context^="game:"][data-choice-state="parked"] #board-wrap{--board-size:min(calc(83vh - 70px),74vw);--cell:calc(var(--board-size) / var(--grid-n))}@media(max-aspect-ratio:1/1){body[data-choice-context^="game:"][data-choice-state="parked"] #board-wrap{--board-size:min(calc(62vh - 70px),96vw)}}';document.head.append(css);
+ function ensure(g){if(g._choiceAccess)return g._choiceAccess;const wrap=document.createElement('div'),status=document.createElement('div'),label=document.createElement('div');wrap.id='classic-scan-status';wrap.hidden=true;wrap.style.cssText='width:100%;flex-shrink:0;text-align:center;grid-column:1/-1';wrap.append(status,label);const css=document.createElement('style');css.textContent='#classic-scan-status[hidden]{display:none!important}[data-narbe-scan-paused],body[data-choice-state="paused"] .row-scan{outline:3px dotted var(--theme-highlight,#ffeb3b)!important}';document.head.append(css);
   let adapter,syncing=false,heldSpace=false,heldEnter=false,braking=false,cancelSpace=false,lastAuto=NarbeScanManager.getSettings().autoScan,lastId=null,direction=1,version=0;
   function phaseLabel(x){if(x.type==='row')return g.rowSpeech(x.r);if(x.type==='cell')return g.grid[x.r][x.c];if(x.type==='dir')return DIRECTIONS[x.dir].spoken;if(x.type==='back')return 'Back';if(x.type==='pause')return 'Pause menu';if(x.type==='readwords')return 'Word bank. '+g.targets.filter(t=>!t.found).length+' still to find.';return ''}
   function describe(){const mode=g.state.mode;if(g.state.inputFrozen||mode==='game'&&(g.phase==='extend'||g.readout||g.bankPark))return null;let items,parent,key=mode,phase=g.phase;if(mode==='game'){if(!document.getElementById('board'))return null;key='game:'+version+':'+phase+(phase==='cell'?':'+g.startR:phase==='aim'?':'+g.startR+','+g.startC:'');parent=g.mainContent;items=g.getPhaseList().map((x,index)=>{let element;if(x.type==='row')element=document.getElementById('c-'+x.r+'-0');else if(x.type==='cell')element=document.getElementById('c-'+x.r+'-'+x.c);else if(x.type==='readwords')element=document.getElementById('word-bank-card');else if(x.type==='pause')element=document.getElementById('pause-button');else element=document.getElementById('c-'+g.startR+'-'+g.startC);return{id:x.type+':'+(x.r??x.dir??'')+':'+(x.c??''),label:()=>phaseLabel(x),element,labelElement:label,index,native:x,virtual:true}}).filter(item=>phase!=='cell'||item.native.type!=='back')}else{if(!fields[mode])return null;const list=(mode==='pause'||mode==='complete')?g.state.pauseButtons:mode==='warning'?g.state.warningButtons:g.state.menuButtons;parent=mode==='pause'||mode==='complete'?g.pauseOverlay:mode==='warning'?document.getElementById('warning-overlay'):g.mainContent;key+=mode==='settings'?':'+g.state.fromPause:'';items=(list||[]).filter(el=>!el.disabled).map((element,index)=>({id:element.id||element.getAttribute('onclick')||element.textContent.split(':')[0],label:element.getAttribute('data-spoken')||element.textContent.trim(),element,index}))}if(!parent)return null;if(wrap.parentElement!==parent){const choices=parent.querySelector('#menu-list,#warning-buttons,#game-header');choices?parent.insertBefore(wrap,choices):parent.prepend(wrap)}return{key,mode,phase,row:g.startR,statusHost:status,items}}
   function sync(options){if(syncing)return;syncing=true;try{const d=describe(),old=adapter.context;adapter.setInputHeld(heldEnter||heldSpace&&!braking);if(d)clearInterval(g.state.timers.autoScan);if(d&&old&&old.key!==d.key&&old.mode==='game'&&d.mode==='game'&&old.phase==='row'&&d.phase==='cell'){adapter.enterGroup(d,{wrap:true,backStop:true})}else if(d&&old&&old.key!==d.key&&old.mode==='game'&&d.mode==='game'&&old.phase==='cell'&&d.phase==='row'&&adapter.getState().depth){adapter.back({restore:true});adapter.sync(d)}else if(d&&old&&old.mode==='game'&&d.mode==='game'&&old.phase==='aim'&&d.phase==='cell'){const phase=g.phase,row=g.startR,col=g.startC;g.phase='row';const root=describe();g.phase=phase;adapter.sync(root,{restoreId:'row:'+row+':'});adapter.enterGroup(d,{restoreId:'cell:'+row+':'+col,wrap:true,backStop:true})}else adapter.sync(d,options);if(!d)wrap.hidden=true;decorate()}finally{syncing=false}}
   function decorate(){for(const item of adapter.context?.items||[]){const el=item.element;if(item.virtual||!el||el.dataset.choiceBound)continue;const native=el.onclick;if(!native)continue;el.dataset.choiceBound='true';el.onclick=function(e){sync();adapter.align(item.id);const result=native.call(this,e);sync();return result}}}
-  adapter=NarbeChoiceScanAdapter.create({holdThreshold:SCAN_BACK_HOLD,stateHost:document.body,speak:text=>NarbeVoiceManager.speak(text),onContext(c){if(c.mode==='game'){g.phase=c.phase;if(c.phase==='cell')g.startR=c.row}},onHighlight(item,s,c){if(c.mode==='game'){g.phaseIndex=item?.index??-1;if(item?.native.type==='dir'&&item.id!==lastId){g.aimAngle+=g.angleStep(g.dirIndex,item.native.dir,direction);g.dirIndex=item.native.dir}rawPaint.call(g)}else{g.state[fields[c.mode]]=item?.index??-1;for(const b of [...(g.state.menuButtons||[]),...(g.state.pauseButtons||[]),...(g.state.warningButtons||[])])b.classList.toggle('highlight',b===item?.element)}lastId=item?.id||null;wrap.hidden=!(s.parked);label.hidden=true;label.textContent=item?.virtual?(typeof item.label==='function'?item.label():item.label):'';if(s.index<0&&document.activeElement?.matches('button,.cell'))document.activeElement.blur()},onSelect(){rawSelect.call(g);sync()}});
+  adapter=NarbeChoiceScanAdapter.create({holdThreshold:SCAN_BACK_HOLD,stateHost:document.body,speak:text=>NarbeVoiceManager.speak(text),onContext(c){if(c.mode==='game'){g.phase=c.phase;if(c.phase==='cell')g.startR=c.row}},onHighlight(item,s,c){if(c.mode==='game'){g.phaseIndex=item?.index??-1;if(item?.native.type==='dir'&&item.id!==lastId){g.aimAngle+=g.angleStep(g.dirIndex,item.native.dir,direction);g.dirIndex=item.native.dir}rawPaint.call(g)}else{g.state[fields[c.mode]]=item?.index??-1;for(const b of [...(g.state.menuButtons||[]),...(g.state.pauseButtons||[]),...(g.state.warningButtons||[])])b.classList.toggle('highlight',b===item?.element)}lastId=item?.id||null;wrap.hidden=!(s.parked);label.hidden=true;label.textContent=item?.virtual?(typeof item.label==='function'?item.label():item.label):'';if(item?.element&&!item.virtual)item.element.scrollIntoView({block:'nearest',inline:'nearest'});if(s.id==='narbe:row-back'&&c.mode==='game')g.paintPrompt({type:'back'});if(s.index<0&&document.activeElement?.matches('button,.cell'))document.activeElement.blur()},onSelect(){rawSelect.call(g);sync()}});
   function down(e){if(!['Space','Enter','NumpadEnter'].includes(e.code))return false;if(e.repeat)return true;sync();if(e.code==='Space'){heldSpace=true;braking=!!adapter.brakePress();if(braking){e.preventDefault();adapter.setInputHeld(heldEnter);return true}}else heldEnter=true;adapter.setInputHeld(heldEnter||heldSpace);return false}
   function up(e){if(!['Space','Enter','NumpadEnter'].includes(e.code))return false;if(e.code==='Space'){heldSpace=false;if(braking||cancelSpace){if(braking)adapter.brakeRelease();braking=cancelSpace=false;g.state.input.spaceHeld=g.state.input.spaceLongPressFired=false;clearTimeout(g.state.timers.space);clearInterval(g.state.timers.spaceRepeat);adapter.setInputHeld(heldEnter);return true}}else heldEnter=false;adapter.setInputHeld(heldEnter||heldSpace);return false}
   function cancel(){heldSpace=heldEnter=braking=cancelSpace=false;g.state.input.spaceHeld=g.state.input.enterHeld=g.state.input.spaceLongPressFired=g.state.input.enterLongPressFired=false;for(const k of ['space','spaceRepeat','enter']){clearTimeout(g.state.timers[k]);clearInterval(g.state.timers[k]);g.state.timers[k]=null}adapter.cancelInput()}
