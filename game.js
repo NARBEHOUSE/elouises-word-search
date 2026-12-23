@@ -845,9 +845,9 @@ class WordSearchGame {
                     <li><b>1. Pick a row.</b> The board starts quiet, and your first press moves to the top row. The scan then works down one row at a time. Select the row your word starts in.</li>
                     <li><b>2. Pick a letter.</b> The scan moves across that row. Select the first letter of your word.</li>
                     <li><b>3. Aim.</b> Picking a letter does not choose a direction yet. Press again and an arrow appears, spinning all the way around your letter. Select it when it points the way your word runs &mdash; words hide sideways, up, down, diagonally, and spelled backwards.</li>
-                    <li><b>4. Stretch it out.</b> Scan the lengths of words still on the list that fit in that direction. The moment the lit letters spell a word from the list it is claimed for you &mdash; there is nothing to confirm.</li>
+                    <li><b>4. Build the word.</b> Press Enter to lock in the direction. Only your first letter stays lit. Press Space once for each new letter, then press Enter on the last letter to check the word.</li>
                 </ul>
-                <p style="margin: 1vh 0 0 0;">Enter still works as a check: press it on a run you think is right and you will be told whether it is on the list.</p>
+                <p style="margin: 1vh 0 0 0;">If you go too far, hold Space to step back. Select Back to aim again.</p>
                 <h3>Two switches</h3>
                 <ul>
                     <li><b>Space</b> moves the scan forward. <b>Enter</b> selects.</li>
@@ -857,7 +857,7 @@ class WordSearchGame {
                 </ul>
                 <h3>One switch</h3>
                 <ul>
-                    <li>Turn <b>Auto Scan</b> on in Settings. Every step then moves by itself, and your one switch (Enter) does all the selecting.</li>
+                    <li>Turn <b>Auto Scan</b> on in Settings. After you select a direction, the highlight grows one letter at a time. Press <b>Enter</b> when the last letter lights up.</li>
                     <li>With Auto Scan on, selecting the <b>word bank</b> also holds the scan there so it cannot walk off while the list is being read. Press again to set it scanning.</li>
                 </ul>
                 <h3>Mouse or touch</h3>
@@ -902,7 +902,7 @@ class WordSearchGame {
         });
         this.state.menuButtons.unshift(this.mainContent.querySelector('#menu-list .menu-button'));
         this.updateMenuHighlights();
-        this.speak('How to play. Pick a row, pick a letter, aim, then extend to the last letter. Space advances the instructions.');
+        this.speak('How to play. Pick a row, a letter, then a direction. Add one letter at a time. Press Enter to check the word. Space advances the instructions.');
         this.startAutoScan();
     }
 
@@ -1341,13 +1341,20 @@ class WordSearchGame {
         else if (this.phase === 'row') prompt.textContent = item ? 'Row '+(item.r+1) : 'Pick a row';
         else if (this.phase === 'cell') prompt.textContent = item ? 'Start with '+this.grid[item.r][item.c] : 'Pick a letter';
         else if (this.phase === 'aim') prompt.textContent = item ? DIRECTIONS[item.dir].name : 'Pick a direction';
-        else prompt.textContent = words || 'Extend your word';
+        else {
+            prompt.textContent = words;
+            const hint = document.createElement('small');
+            hint.textContent = this.autoScanEnabled() ? 'Enter checks the word'
+                : words.length < 3 ? 'Space adds a letter'
+                : item?.n === this.runLength(this.startR, this.startC, this.dirIndex)
+                    ? 'Enter checks · Space goes to Back' : 'Space adds · Enter checks';
+            prompt.append(hint);
+        }
     }
 
     // --- Phase machinery ---
     enterPhase(phase, silent = false) {
         this.phase = phase;
-        this.previewLength = 0;
         // Row and aim both open at rest: index -1 means nothing is highlighted
         // yet. For rows that puts the first press on the top row instead of
         // skipping past it; for aiming it means picking a letter does not
@@ -1392,9 +1399,10 @@ class WordSearchGame {
             return list;
         }
 
-        // A two-cell direction preview is useful, but it can never score.
-        // Every selectable length must fit and belong to an unfinished word.
-        const list = this.availableLengths().map(n => ({ type: 'len', n }));
+        // A direction locks in only the starting tile. Keep every endpoint
+        // accessible, even when the word bank has no word of that length.
+        const room = this.runLength(this.startR, this.startC, this.dirIndex);
+        const list = Array.from({length: room}, (_, i) => ({type: 'len', n: i + 1}));
         list.push({ type: 'back' });
         return list;
     }
@@ -1410,12 +1418,7 @@ class WordSearchGame {
         const list = this.getPhaseList();
         const prev = this.phaseIndex >= 0 ? list[this.phaseIndex] : null;
 
-        if (this.phase === 'extend' && this.phaseIndex < 0 && this.previewLength) {
-            // A tap or drag can leave a prefix between two legal switch stops.
-            const at = list.findIndex(i => i.type === 'back' || i.n > this.previewLength);
-            this.phaseIndex = direction >= 0 ? at : this.cycleIndex(at, list.length, -1);
-            this.previewLength = 0;
-        } else if (this.phaseIndex < 0) {
+        if (this.phaseIndex < 0) {
             // Leaving the rest state: forward starts at the top, backward wraps
             // round to the bottom.
             this.phaseIndex = direction >= 0 ? 0 : list.length - 1;
@@ -1436,9 +1439,7 @@ class WordSearchGame {
 
         this.updateGameHighlights();
         this.renderPanel();
-        this.announcePhaseItem(prev);
-
-        if (this.phase === 'extend' && next.type === 'len') this.tryAutoAccept();
+        this.announcePhaseItem();
     }
 
     selectPhaseItem() {
@@ -1477,26 +1478,33 @@ class WordSearchGame {
         if (item.type === 'dir') {
             this.dirIndex = item.dir;
             this.playSystemSound('step');
-            this.enterPhase('extend');
-            this.tryAutoAccept();
-            return;
+            return this.enterPhase('extend', true);
         }
 
-        if (item.type === 'len') return this.submitSelection();
+        if (item.type === 'len') {
+            // A short accidental confirmation must not cost a streak.
+            if (item.n < 3) return this.speak('Keep going. Words have at least three letters.');
+            return this.submitSelection();
+        }
     }
 
-    announcePhaseItem(previous) {
+    letterSpeech(n) {
+        const {r, c} = this.pathCell(n - 1);
+        const letter = this.grid[r][c];
+        if (n > 1) return letter;
+        return letter + (this.autoScanEnabled()
+            ? '. Press Enter on the last letter.'
+            : '. Space adds a letter. Enter checks the word.');
+    }
+
+    announcePhaseItem() {
         const item = this.currentItem();
         if (!item) return;
 
         if (item.type === 'row') this.speak(this.rowSpeech(item.r));
         else if (item.type === 'cell') this.speak(this.grid[item.r][item.c]);
         else if (item.type === 'dir') this.speak(DIRECTIONS[item.dir].spoken);
-        else if (item.type === 'len') {
-            // Read the letters between scan stops too, even when lengths skip.
-            const start = previous?.type === 'len' && previous.n < item.n ? previous.n : 1;
-            this.speak(this.currentPathLetters().slice(start).split('').join(', '));
-        }
+        else if (item.type === 'len') this.speak(this.letterSpeech(item.n));
         else if (item.type === 'back') this.speak('Back');
         else if (item.type === 'pause') this.speak('Pause menu');
         else if (item.type === 'readwords') {
@@ -1731,7 +1739,7 @@ class WordSearchGame {
         }
         if (this.phase === 'extend') {
             const item = this.currentItem();
-            const n = item?.type === 'len' ? item.n : (!item && this.previewLength) || 1;
+            const n = item?.type === 'len' ? item.n : 1;
             return Array.from({ length: n }, (_, i) => this.pathCell(i));
         }
         return [];
@@ -1757,6 +1765,12 @@ class WordSearchGame {
     updateGameHighlights() {
         if (!this.grid.length) return;
 
+        // A player can keep spelling during the brief wrong-word feedback.
+        // Cancel its delayed return to aiming as soon as the selection moves.
+        if (this.pendingMiss && !this.pendingMiss.current()) {
+            clearTimeout(this.pendingMiss.timer);
+            this.pendingMiss = null;
+        }
         const pathCells = this.currentPathCells();
         const pathKeys = new Set(pathCells.map(p => `${p.r},${p.c}`));
         const item = this.currentItem();
@@ -1790,6 +1804,7 @@ class WordSearchGame {
                     if (c === this.gridSize - 1) cls.push('row-edge-right');
                 }
                 if (pathKeys.has(`${r},${c}`)) cls.push(isAimPreview ? 'aim' : 'path');
+                if (this.pendingMiss && pathKeys.has(`${r},${c}`)) cls.push('wrong');
                 if (r === cursorR && c === cursorC) {
                     cls.push('cursor');
                     if (this.phase === 'extend') cls.push('path-start');
@@ -1841,13 +1856,8 @@ class WordSearchGame {
     }
 
     // --- Submitting a word ---
-    // The moment the lit letters spell something on the list, the word is
-    // claimed. No confirming press is needed from either input route, which is
-    // the whole point: reaching the last letter *is* the answer.
-    tryAutoAccept() {
-        if (this.matchTarget(this.currentPathLetters())) this.submitSelection();
-    }
-
+    // Switches confirm explicitly. Pointer taps and drags still specify the
+    // endpoint directly, so growRun can accept a matching gesture immediately.
     matchTarget(letters) {
         if (letters.length < 3) return null;
         const reversed = letters.split('').reverse().join('');
@@ -1855,6 +1865,7 @@ class WordSearchGame {
     }
 
     submitSelection() {
+        if (this.pendingMiss?.current()) return;
         const cells = this.currentPathCells();
         const letters = cells.map(p => this.grid[p.r][p.c]).join('');
         const target = this.matchTarget(letters);
@@ -1891,13 +1902,16 @@ class WordSearchGame {
         }
         this.speak('Not on the list. Try again.');
 
-        cells.forEach(p => {
-            const el = document.getElementById(`c-${p.r}-${p.c}`);
-            if (el) el.classList.add('wrong');
-        });
-        setTimeout(() => {
-            if (this.state.mode === 'game') this.enterPhase('aim', true);
+        const { grid, startR, startC, dirIndex, phaseIndex } = this;
+        const current = () => this.state.mode === 'game' && this.phase === 'extend' &&
+            this.grid === grid && this.startR === startR && this.startC === startC &&
+            this.dirIndex === dirIndex && this.phaseIndex === phaseIndex;
+        const timer = setTimeout(() => {
+            this.pendingMiss = null;
+            if (current()) this.enterPhase('aim', true);
         }, 550);
+        this.pendingMiss = { current, timer };
+        this.updateGameHighlights();
     }
 
     finishPuzzle() {
@@ -2223,12 +2237,11 @@ class WordSearchGame {
     // selection untouched.
     growRun(n) {
         // Preserve one-letter-at-a-time taps and continuous dragging. A partial
-        // run stays visible without becoming a choice that can cost a streak.
+        // run stays visible, ready to continue by switch or pointer.
         const lengths = this.availableLengths();
         if (n < 2 || !lengths.some(length => n <= length)) return false;
         this.phase = 'extend';
-        this.phaseIndex = lengths.indexOf(n);
-        this.previewLength = this.phaseIndex < 0 ? n : 0;
+        this.phaseIndex = n - 1;
         this.playSystemSound('step');
         this.updateGameHighlights();
         this.renderPanel();
@@ -2340,27 +2353,136 @@ class WordSearchGame {
     }
 }
 
-// Shared stationary choices. Native length resolution and word-bank readout keep their own timing.
+// Rows, letters, directions and endpoints share one switch clock. The word bank owns its readout.
 (function(){
- const P=WordSearchGame.prototype,rawSpeak=P.speak,rawSelect=P.triggerSelection,rawMove=P.moveScan,rawStart=P.startAutoScan,rawPaint=P.updateGameHighlights;
+ const P=WordSearchGame.prototype,rawSpeak=P.speak,rawSelect=P.triggerSelection,rawMove=P.moveScan,rawPaint=P.updateGameHighlights;
  const fields={menu:'menuIndex',settings:'settingsIndex',mode_select:'modeSelectIndex',howto:'modeSelectIndex',pause:'pauseIndex',complete:'pauseIndex',warning:'warningIndex'};
  function ensure(g){if(g._choiceAccess)return g._choiceAccess;const wrap=document.createElement('div'),status=document.createElement('div'),label=document.createElement('div');wrap.id='classic-scan-status';wrap.hidden=true;wrap.style.cssText='width:100%;flex-shrink:0;text-align:center;grid-column:1/-1';wrap.append(status,label);const css=document.createElement('style');css.textContent='#classic-scan-status[hidden]{display:none!important}[data-narbe-scan-paused],body[data-choice-state="paused"] .row-scan{outline:3px dotted var(--theme-highlight,#ffeb3b)!important}';document.head.append(css);
   let adapter,syncing=false,heldSpace=false,heldEnter=false,braking=false,cancelSpace=false,lastAuto=NarbeScanManager.getSettings().autoScan,lastId=null,direction=1,version=0;
-  function phaseLabel(x){if(x.type==='row')return g.rowSpeech(x.r);if(x.type==='cell')return g.grid[x.r][x.c];if(x.type==='dir')return DIRECTIONS[x.dir].spoken;if(x.type==='back')return 'Back';if(x.type==='pause')return 'Pause menu';if(x.type==='readwords')return 'Word bank. '+g.targets.filter(t=>!t.found).length+' still to find.';return ''}
-  function describe(){const mode=g.state.mode;if(g.state.inputFrozen||mode==='game'&&(g.phase==='extend'||g.readout||g.bankPark))return null;let items,parent,key=mode,phase=g.phase;if(mode==='game'){if(!document.getElementById('board'))return null;key='game:'+version+':'+phase+(phase==='cell'?':'+g.startR:phase==='aim'?':'+g.startR+','+g.startC:'');parent=g.mainContent;items=g.getPhaseList().map((x,index)=>{let element;if(x.type==='row')element=document.getElementById('c-'+x.r+'-0');else if(x.type==='cell')element=document.getElementById('c-'+x.r+'-'+x.c);else if(x.type==='readwords')element=document.getElementById('word-bank-card');else if(x.type==='pause')element=document.getElementById('pause-button');else element=document.getElementById('c-'+g.startR+'-'+g.startC);return{id:x.type+':'+(x.r??x.dir??'')+':'+(x.c??''),label:()=>phaseLabel(x),element,labelElement:label,index,native:x,virtual:true}}).filter(item=>phase!=='cell'||item.native.type!=='back')}else{if(!fields[mode])return null;const list=(mode==='pause'||mode==='complete')?g.state.pauseButtons:mode==='warning'?g.state.warningButtons:g.state.menuButtons;parent=mode==='pause'||mode==='complete'?g.pauseOverlay:mode==='warning'?document.getElementById('warning-overlay'):g.mainContent;key+=mode==='settings'?':'+g.state.fromPause:'';items=(list||[]).filter(el=>!el.disabled).map((element,index)=>({id:element.id||element.getAttribute('onclick')||element.textContent.split(':')[0],label:element.getAttribute('data-spoken')||element.textContent.trim(),element,index}))}if(!parent)return null;if(wrap.parentElement!==parent){const choices=parent.querySelector('#menu-list,#warning-buttons,#game-header');choices?parent.insertBefore(wrap,choices):parent.prepend(wrap)}return{key,mode,phase,row:g.startR,statusHost:status,items}}
-  function sync(options){if(syncing)return;syncing=true;try{const d=describe(),old=adapter.context;adapter.setInputHeld(heldEnter||heldSpace&&!braking);if(d)clearInterval(g.state.timers.autoScan);if(d&&old&&old.key!==d.key&&old.mode==='game'&&d.mode==='game'&&old.phase==='row'&&d.phase==='cell'){adapter.enterGroup(d,{wrap:true,backStop:true})}else if(d&&old&&old.key!==d.key&&old.mode==='game'&&d.mode==='game'&&old.phase==='cell'&&d.phase==='row'&&adapter.getState().depth){adapter.back({restore:true});adapter.sync(d)}else if(d&&old&&old.mode==='game'&&d.mode==='game'&&old.phase==='aim'&&d.phase==='cell'){const phase=g.phase,row=g.startR,col=g.startC;g.phase='row';const root=describe();g.phase=phase;adapter.sync(root,{restoreId:'row:'+row+':'});adapter.enterGroup(d,{restoreId:'cell:'+row+':'+col,wrap:true,backStop:true})}else adapter.sync(d,options);if(!d)wrap.hidden=true;decorate()}finally{syncing=false}}
+  function phaseLabel(x){
+    if(x.type==='row')return g.rowSpeech(x.r);
+    if(x.type==='cell')return g.grid[x.r][x.c];
+    if(x.type==='dir')return DIRECTIONS[x.dir].spoken;
+    if(x.type==='len')return g.letterSpeech(x.n);
+    if(x.type==='back')return 'Back';
+    if(x.type==='pause')return 'Pause menu';
+    if(x.type==='readwords')return 'Word bank. '+g.targets.filter(t=>!t.found).length+' still to find.';
+    return '';
+  }
+  function describe() {
+    const mode = g.state.mode, phase = g.phase;
+    if (g.state.inputFrozen || mode === 'game' && (g.readout || g.bankPark)) return null;
+    let items, parent, key = mode;
+    if (mode === 'game') {
+      if (!document.getElementById('board')) return null;
+      key = 'game:'+version+':'+phase;
+      if (phase === 'cell') key += ':'+g.startR;
+      if (phase === 'aim' || phase === 'extend') key += ':'+g.startR+','+g.startC;
+      if (phase === 'extend') key += ','+g.dirIndex;
+      parent = g.mainContent;
+      items = g.getPhaseList().map((x, index) => {
+        let element;
+        if (x.type === 'row') element = document.getElementById('c-'+x.r+'-0');
+        else if (x.type === 'cell') element = document.getElementById('c-'+x.r+'-'+x.c);
+        else if (x.type === 'len') {
+          const p = g.pathCell(x.n - 1);
+          element = document.getElementById('c-'+p.r+'-'+p.c);
+        } else if (x.type === 'readwords') element = document.getElementById('word-bank-card');
+        else if (x.type === 'pause') element = document.getElementById('pause-button');
+        else element = document.getElementById('c-'+g.startR+'-'+g.startC);
+        return {id:x.type+':'+(x.r??x.dir??x.n??'')+':'+(x.c??''), label:()=>phaseLabel(x),
+          element, labelElement:label, index, native:x, virtual:true};
+      }).filter(item => phase !== 'cell' || item.native.type !== 'back');
+    } else {
+      if (!fields[mode]) return null;
+      const list = (mode==='pause'||mode==='complete') ? g.state.pauseButtons :
+        mode==='warning' ? g.state.warningButtons : g.state.menuButtons;
+      parent = mode==='pause'||mode==='complete' ? g.pauseOverlay :
+        mode==='warning' ? document.getElementById('warning-overlay') : g.mainContent;
+      if (mode === 'settings') key += ':'+g.state.fromPause;
+      items = (list || []).filter(el=>!el.disabled).map((element,index)=>({
+        id:element.id || element.getAttribute('onclick') || element.textContent.split(':')[0],
+        label:element.getAttribute('data-spoken') || element.textContent.trim(),element,index
+      }));
+    }
+    if (!parent) return null;
+    if (wrap.parentElement !== parent) {
+      const choices = parent.querySelector('#menu-list,#warning-buttons,#game-header');
+      if (choices) parent.insertBefore(wrap,choices);
+      else parent.prepend(wrap);
+    }
+    return {key,mode,phase,row:g.startR,statusHost:status,items};
+  }
+  function sync(options) {
+    if (syncing) return;
+    syncing = true;
+    try {
+      const d = describe(), old = adapter.context;
+      adapter.setInputHeld(heldEnter || heldSpace && !braking);
+      const inGame = old?.mode === 'game' && d?.mode === 'game';
+      if (inGame && old.phase === 'row' && d.phase === 'cell') {
+        adapter.enterGroup(d, {wrap:true, backStop:true});
+      } else if (inGame && old.phase === 'cell' && d.phase === 'row' && adapter.getState().depth) {
+        adapter.back({restore:true});
+        adapter.sync(d);
+      } else if (inGame && ['aim','extend'].includes(old.phase) && d.phase === 'cell') {
+        const phase = g.phase, row = g.startR, col = g.startC;
+        g.phase = 'row';
+        const root = describe();
+        g.phase = phase;
+        adapter.sync(root, {restoreId:'row:'+row+':'});
+        adapter.enterGroup(d, {restoreId:'cell:'+row+':'+col, wrap:true, backStop:true});
+      } else if (d?.mode === 'game' && d.phase === 'extend') {
+        // Enter on a direction starts a looping group at the first tile.
+        // A drag, two taps or a resumed game can start at another endpoint.
+        const restoreId = d.items[g.phaseIndex]?.id ?? null;
+        if (inGame && old.phase === 'aim' && adapter.getState().index >= 0 && g.phaseIndex === 0) {
+          adapter.enterGroup(d, {wrap:true});
+        } else {
+          const fresh = old?.key === d.key && restoreId !== adapter.getState().id;
+          adapter.sync(d, {restoreId, fresh});
+        }
+      } else if (inGame && old.phase === 'extend' && d.phase === 'aim' && adapter.getState().depth) {
+        adapter.back({restore:true});
+        adapter.sync(d);
+      } else adapter.sync(d, options);
+      if (!d) wrap.hidden = true;
+      decorate();
+    } finally {
+      syncing = false;
+    }
+  }
   function decorate(){for(const item of adapter.context?.items||[]){const el=item.element;if(item.virtual||!el||el.dataset.choiceBound)continue;const native=el.onclick;if(!native)continue;el.dataset.choiceBound='true';el.onclick=function(e){sync();adapter.align(item.id);const result=native.call(this,e);sync();return result}}}
   adapter=NarbeChoiceScanAdapter.create({holdThreshold:SCAN_BACK_HOLD,stateHost:document.body,speak:text=>NarbeVoiceManager.speak(text),onContext(c){if(c.mode==='game'){g.phase=c.phase;if(c.phase==='cell')g.startR=c.row}},onHighlight(item,s,c){if(c.mode==='game'){g.phaseIndex=item?.index??-1;if(item?.native.type==='dir'&&item.id!==lastId){g.aimAngle+=g.angleStep(g.dirIndex,item.native.dir,direction);g.dirIndex=item.native.dir}rawPaint.call(g)}else{g.state[fields[c.mode]]=item?.index??-1;for(const b of [...(g.state.menuButtons||[]),...(g.state.pauseButtons||[]),...(g.state.warningButtons||[])])b.classList.toggle('highlight',b===item?.element)}lastId=item?.id||null;wrap.hidden=!(s.parked);label.hidden=true;label.textContent=item?.virtual?(typeof item.label==='function'?item.label():item.label):'';if(item?.element&&!item.virtual)item.element.scrollIntoView({block:'nearest',inline:'nearest'});if(s.id==='narbe:row-back'&&c.mode==='game')g.paintPrompt({type:'back'});if(s.index<0&&document.activeElement?.matches('button,.cell'))document.activeElement.blur()},onSelect(){rawSelect.call(g);sync()}});
   function down(e){if(!['Space','Enter','NumpadEnter'].includes(e.code))return false;if(e.repeat)return true;sync();if(e.code==='Space'){heldSpace=true;braking=!!adapter.brakePress();if(braking){e.preventDefault();adapter.setInputHeld(heldEnter);return true}}else heldEnter=true;adapter.setInputHeld(heldEnter||heldSpace);return false}
-  function up(e){if(!['Space','Enter','NumpadEnter'].includes(e.code))return false;if(e.code==='Space'){heldSpace=false;if(braking||cancelSpace){if(braking)adapter.brakeRelease();braking=cancelSpace=false;g.state.input.spaceHeld=g.state.input.spaceLongPressFired=false;clearTimeout(g.state.timers.space);clearInterval(g.state.timers.spaceRepeat);adapter.setInputHeld(heldEnter);return true}}else heldEnter=false;adapter.setInputHeld(heldEnter||heldSpace);return false}
+  function up(e) {
+    if (!['Space','Enter','NumpadEnter'].includes(e.code)) return false;
+    // Blur or a cancelled input may have cleared the press while it was held.
+    if (e.code === 'Space' ? !heldSpace : !heldEnter) return true;
+    if (e.code === 'Space') {
+      heldSpace = false;
+      if (braking || cancelSpace) {
+        if (braking) adapter.brakeRelease();
+        braking = cancelSpace = false;
+        g.state.input.spaceHeld = g.state.input.spaceLongPressFired = false;
+        clearTimeout(g.state.timers.space);
+        clearInterval(g.state.timers.spaceRepeat);
+        adapter.setInputHeld(heldEnter);
+        return true;
+      }
+    } else heldEnter = false;
+    adapter.setInputHeld(heldEnter || heldSpace);
+    return false;
+  }
   function cancel(){heldSpace=heldEnter=braking=cancelSpace=false;g.state.input.spaceHeld=g.state.input.enterHeld=g.state.input.spaceLongPressFired=g.state.input.enterLongPressFired=false;for(const k of ['space','spaceRepeat','enter']){clearTimeout(g.state.timers[k]);clearInterval(g.state.timers[k]);g.state.timers[k]=null}adapter.cancelInput()}
-  NarbeScanManager.subscribe(next=>{if(next.autoScan!==lastAuto&&heldSpace&&!braking){cancelSpace=true;clearTimeout(g.state.timers.space);clearInterval(g.state.timers.spaceRepeat)}lastAuto=next.autoScan;sync();if(g.state.mode==='game'&&g.phase==='extend')rawStart.call(g)});window.addEventListener('blur',cancel);document.addEventListener('narbe-input-cancelled',cancel);
-  const access={adapter,sync,down,up,newTask(){version++},move(dir){direction=dir;sync();if(adapter.active)adapter.step(dir);else rawMove.call(g,dir)}};g._choiceAccess=access;window.classicChoice={getState:()=>({...adapter.getState(),nativeReadout:!!g.readout,nativeBankRest:g.bankPark,nativeLength:g.state.mode==='game'&&g.phase==='extend'}),getItems:()=>adapter.context?.items.map(x=>({id:x.id,label:typeof x.label==='function'?x.label():x.label}))||[],sync};return access;
+  NarbeScanManager.subscribe(next=>{if(next.autoScan!==lastAuto&&heldSpace&&!braking){cancelSpace=true;clearTimeout(g.state.timers.space);clearInterval(g.state.timers.spaceRepeat)}lastAuto=next.autoScan;sync()});window.addEventListener('blur',cancel);document.addEventListener('narbe-input-cancelled',cancel);
+  const access={adapter,sync,down,up,newTask(){version++},move(dir){direction=dir;sync();if(adapter.active)adapter.step(dir);else rawMove.call(g,dir)}};g._choiceAccess=access;window.classicChoice={getState:()=>({...adapter.getState(),nativeReadout:!!g.readout,nativeBankRest:g.bankPark}),getItems:()=>adapter.context?.items.map(x=>({id:x.id,label:typeof x.label==='function'?x.label():x.label}))||[],sync};return access;
  }
  for(const name of ['showMainMenu','renderPlayMenu','showHowTo','renderSettingsMenu','showMouseWarning','closeWarning','renderGameScreen','renderPanel','showPauseMenu','resumeGame','finishPuzzle','finishWordBankReadout','cancelWordBankReadout','releaseBankPark','readWordBank','onCellClick','onPointerUp','growRun']){const native=P[name];P[name]=function(...args){const r=native.apply(this,args);ensure(this).sync();return r}}
- const start=P.startPuzzle;P.startPuzzle=function(...args){ensure(this).newTask();const r=start.apply(this,args);ensure(this).sync();return r};const submit=P.submitSelection;P.submitSelection=function(...args){if(this.matchTarget(this.currentPathLetters()))ensure(this).newTask();const r=submit.apply(this,args);ensure(this).sync();return r};
- const enter=P.enterPhase;P.enterPhase=function(...args){const r=enter.apply(this,args);ensure(this).sync();if(this.phase==='extend'&&this.state.mode==='game')rawStart.call(this);return r};
- P.startAutoScan=function(){clearInterval(this.state.timers.autoScan);this.state.timers.autoScan=null;ensure(this).sync();if(this.state.mode==='game'&&this.phase==='extend'&&!this.readout&&!this.bankPark)rawStart.call(this)};P.stopAutoScan=function(){clearInterval(this.state.timers.autoScan);this.state.timers.autoScan=null;ensure(this).sync()};P.moveScan=function(dir){ensure(this).move(dir)};P.triggerSelection=function(){const x=ensure(this);x.sync();if(x.adapter.active)x.adapter.select();else rawSelect.call(this)};P.speak=function(text){const x=ensure(this);x.sync();return x.adapter.active?x.adapter.announce(text):rawSpeak.call(this,text)};P.choiceInputDown=function(e){return ensure(this).down(e)};P.choiceInputUp=function(e){return ensure(this).up(e)};
+ const start=P.startPuzzle;P.startPuzzle=function(...args){ensure(this).newTask();const r=start.apply(this,args);ensure(this).sync();return r};
+ const enter=P.enterPhase;P.enterPhase=function(...args){const r=enter.apply(this,args);ensure(this).sync();return r};
+ P.startAutoScan=P.stopAutoScan=function(){ensure(this).sync()};
+ P.moveScan=function(dir){ensure(this).move(dir)};P.triggerSelection=function(){const x=ensure(this);x.sync();if(x.adapter.active)x.adapter.select();else rawSelect.call(this)};P.speak=function(text){const x=ensure(this);x.sync();return x.adapter.active?x.adapter.announce(text):rawSpeak.call(this,text)};P.choiceInputDown=function(e){return ensure(this).down(e)};P.choiceInputUp=function(e){return ensure(this).up(e)};
 })();
 
 const game = new WordSearchGame();

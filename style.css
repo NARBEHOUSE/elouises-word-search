@@ -184,7 +184,8 @@ button.highlight,button:focus-visible {
 .wl-word.done { text-decoration:line-through; color:var(--mint); }
 .wl-word.done::before { content:'✓'; }
 .wl-word.reading { outline:3px solid var(--highlight-color); background:#031826; color:white; }
-#scan-prompt { font-size:clamp(18px,3.2vmin,44px); background:var(--navy); color:var(--mint); padding:.57em; border-radius:12px; text-align:center; }
+#scan-prompt { font-size:clamp(18px,3.2vmin,44px); background:var(--navy); color:var(--mint); padding:.57em; border-radius:12px; text-align:center; overflow-wrap:anywhere; }
+#scan-prompt small { display:block; color:white; margin-top:.25em; font-size:.74em; }
 #result-message { font-size:clamp(18px,3vmin,42px); min-height:1.3em; text-shadow:0 2px 4px #051427; margin-top:2vh; text-align:center; }
 
 @media (min-aspect-ratio:8/5) {
