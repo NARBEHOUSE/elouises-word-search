@@ -497,9 +497,10 @@ class WordSearchGame {
                         self.speak('Loaded ' + clean);
                     } catch (err) {
                         console.error('JSON Load Error', err);
-                        alert('Invalid JSON: ' + err.message);
+                        self.showMouseWarning(null, 'settings', 'This file could not be loaded. Choose a word list in JSON format.');
                     }
                 };
+                reader.onerror = () => self.showMouseWarning(null, 'settings', 'The word list could not be read. Please choose another file.');
                 reader.readAsText(file);
             };
             input.click();
@@ -513,6 +514,7 @@ class WordSearchGame {
     // again on the way up.
     setupInput() {
         document.addEventListener('keydown', (e) => {
+            if (this.cancelWarningKey(e)) return;
             if(this.choiceInputDown(e))return;
             if (e.code === 'Space') {
                 if (!this.state.input.spaceHeld) {
@@ -833,6 +835,7 @@ class WordSearchGame {
     }
 
     showHowTo() {
+        const {scan, select, auto, reverse, tap} = window.NarbeSwitchInput.hints();
         this.state.mode = 'howto';
         this.state.modeSelectIndex = -1;
         this.pauseOverlay.style.display = 'none';
@@ -845,19 +848,18 @@ class WordSearchGame {
                     <li><b>1. Pick a row.</b> The board starts quiet, and your first press moves to the top row. The scan then works down one row at a time. Select the row your word starts in.</li>
                     <li><b>2. Pick a letter.</b> The scan moves across that row. Select the first letter of your word.</li>
                     <li><b>3. Aim.</b> Picking a letter does not choose a direction yet. Press again and an arrow appears, spinning all the way around your letter. Select it when it points the way your word runs &mdash; words hide sideways, up, down, diagonally, and spelled backwards.</li>
-                    <li><b>4. Build the word.</b> Press Enter to lock in the direction. Only your first letter stays lit. Press Space once for each new letter, then press Enter on the last letter to check the word.</li>
+                    <li><b>4. Build the word.</b> Press ${select} to lock in the direction. Only your first letter stays lit. ${auto ? 'Wait for the word to grow.' : 'Press ' + scan + ' once for each new letter.'} Press ${select} on the last letter to check the word.</li>
                 </ul>
-                <p style="margin: 1vh 0 0 0;">If you go too far, hold Space to step back. Select Back to aim again.</p>
-                <h3>Two switches</h3>
+                <p style="margin: 1vh 0 0 0;">${reverse ? 'If you go too far, hold ' + scan + ' to step back. ' : ''}Select Back to aim again.</p>
+                <h3>Your switches</h3>
                 <ul>
-                    <li><b>Space</b> moves the scan forward. <b>Enter</b> selects.</li>
-                    <li><b>Hold Space</b> to scan backwards.</li>
-                    <li><b>Hold Enter</b> to start the word over &mdash; back to picking a letter, or back to picking a row.</li>
+                    <li>${window.NarbeSwitchInput.menuHint()}</li>
+                    ${tap ? '' : '<li>Hold ' + select + ' to start the word over.</li>'}
                     <li>The <b>pause button</b> and the <b>word bank</b> are stops on the row scan. Select the word bank to hear what is still hidden; each word lights up as it is read, and words you have already found are left out.</li>
                 </ul>
                 <h3>One switch</h3>
                 <ul>
-                    <li>Turn <b>Auto Scan</b> on in Settings. After you select a direction, the highlight grows one letter at a time. Press <b>Enter</b> when the last letter lights up.</li>
+                    <li>Turn <b>Auto Scan</b> on in Settings. After you select a direction, the highlight grows one letter at a time. Press <b>${select}</b> when the last letter lights up.</li>
                     <li>With Auto Scan on, selecting the <b>word bank</b> also holds the scan there so it cannot walk off while the list is being read. Press again to set it scanning.</li>
                 </ul>
                 <h3>Mouse or touch</h3>
@@ -902,7 +904,7 @@ class WordSearchGame {
         });
         this.state.menuButtons.unshift(this.mainContent.querySelector('#menu-list .menu-button'));
         this.updateMenuHighlights();
-        this.speak('How to play. Pick a row, a letter, then a direction. Add one letter at a time. Press Enter to check the word. Space advances the instructions.');
+        this.speak('How to play. Pick a row, a letter, then a direction. Add one letter at a time. Press ' + select + ' to check the word. ' + (auto ? 'Wait for the next instruction.' : scan + ' advances the instructions.'));
         this.startAutoScan();
     }
 
@@ -1047,7 +1049,7 @@ class WordSearchGame {
     }
 
     clearGameData() {
-        return this.showMouseWarning(() => this.clearSavedData(), 'settings', 'Clear all word lists saved in this browser, plus your saved best scores? Files saved to your computer are not affected.');
+        return this.showMouseWarning(() => this.clearSavedData(), 'settings', 'Clear all word lists saved in this browser, plus your saved best scores? Files saved to your computer are not affected.', 'Clear Lists and Scores');
     }
 
     clearSavedData() {
@@ -1065,7 +1067,7 @@ class WordSearchGame {
             this.speak('Saved lists and scores cleared');
         } catch (e) {
             console.error(e);
-            alert('Error clearing saved data.');
+            this.showMouseWarning(null, 'settings', 'The saved data could not be cleared.');
         }
     }
 
@@ -1077,10 +1079,21 @@ class WordSearchGame {
     }
 
     openEditor() {
-        this.showMouseWarning(() => window.open('editor.html', '_blank'), 'settings');
+        const message = 'The Word List Editor opens in another window. Switch scanning stops there. You may need help to return to the game.';
+        this.showMouseWarning(() => window.open('editor.html', '_blank'), 'settings', message, 'Open Editor');
     }
 
-    showMouseWarning(callback, returnMode = 'settings', message = 'Warning: This feature requires a mouse or touch input. It is not fully accessible with switch controls.') {
+    cancelWarningKey(e) {
+        if (this.state.mode !== 'warning' || !['Escape','Backspace','BrowserBack'].includes(e.code)) return false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) this.closeWarning();
+        return true;
+    }
+
+    showMouseWarning(callback, returnMode = 'settings',
+        message = 'The file picker opens to choose a word list. Switch scanning stops there. You may need help to return to the game.',
+        confirmLabel = 'Choose File') {
         this.stopAutoScan();
         this.state.mode = 'warning';
         this.state.warningCallback = callback;
@@ -1089,44 +1102,39 @@ class WordSearchGame {
 
         const overlay = document.createElement('div');
         overlay.id = 'warning-overlay';
-        overlay.style.cssText = `
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0,0,0,0.9); z-index: 2000;
-            display: flex; flex-direction: column; align-items: center; justify-content: center;
-            text-align: center; color: white;
-        `;
-        overlay.innerHTML = `
-            <div style="font-size: 5vmin; margin-bottom: 5vh; max-width: 80%;">
-                ${message}
-            </div>
-            <div id="warning-buttons" style="display: flex; flex-direction: column; gap: 2vh;">
-                <button class="menu-button" id="warning-cancel" onclick="game.closeWarning()">Cancel</button>
-                <button class="menu-button" id="warning-proceed">Proceed</button>
-            </div>
-        `;
-        document.body.appendChild(overlay);
-
-        document.getElementById('warning-proceed').onclick = () => {
-            document.body.removeChild(overlay);
-            if (this.state.warningCallback) this.state.warningCallback();
-            this.state.warningCallback = null;
-            if (this.state.returnMode === 'menu') this.showMainMenu();
-            else {
-                // Back on Settings: nothing highlighted until first Space
-                this.state.mode = 'settings';
-                this.state.settingsIndex = -1;
-                this.renderSettingsMenu();
-            }
+        overlay.setAttribute('role','alertdialog');
+        overlay.setAttribute('aria-modal','true');
+        overlay.setAttribute('aria-label',message);
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.95);z-index:2000;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:white';
+        const text = document.createElement('p');
+        text.style.cssText = 'font-size:4.5vmin;margin:0 0 4vh;max-width:80%';
+        text.textContent = message;
+        const controls = document.createElement('div');
+        controls.id = 'warning-buttons';
+        controls.style.cssText = 'display:flex;flex-direction:column;gap:2vh';
+        this.state.warningButtons = [];
+        const button = (id, label, action) => {
+            const el = document.createElement('button');
+            el.id = id;
+            el.className = 'menu-button';
+            el.textContent = label;
+            el.onclick = action;
+            controls.appendChild(el);
+            this.state.warningButtons.push(el);
         };
-
-        this.state.warningButtons = [
-            document.getElementById('warning-cancel'),
-            document.getElementById('warning-proceed')
-        ];
-
-        this.speak(message + ' Cancel. Proceed.');
-        this.updateWarningHighlights();
+        button('warning-cancel', callback ? 'Cancel' : 'Back', () => this.closeWarning());
+        if (callback) button('warning-proceed', confirmLabel, () => {
+            if (this.state.warningCallback !== callback) return;
+            this.closeWarning();
+            callback();
+        });
+        overlay.append(text, controls);
+        document.body.appendChild(overlay);
         this.startAutoScan();
+        this.updateWarningHighlights();
+        const ticket = callback && window.NarbeVoiceManager ?
+            NarbeVoiceManager.speak(message, {force:true}) : this.speak(message);
+        window.NarbeChoiceScanAdapter?.holdForSpeech(ticket, message);
     }
 
     closeWarning() {
@@ -1334,7 +1342,8 @@ class WordSearchGame {
         const prompt = document.getElementById('scan-prompt');
         if (!prompt) return;
         const words = this.currentPathLetters();
-        if (this.bankPark) prompt.textContent = 'Enter to keep scanning';
+        const {scan, select} = window.NarbeSwitchInput.hints();
+        if (this.bankPark) prompt.textContent = select + ' to keep scanning';
         else if (item?.type === 'back') prompt.textContent = '← Back';
         else if (item?.type === 'pause') prompt.textContent = 'Pause game';
         else if (item?.type === 'readwords') prompt.textContent = 'Read the word bank';
@@ -1344,10 +1353,10 @@ class WordSearchGame {
         else {
             prompt.textContent = words;
             const hint = document.createElement('small');
-            hint.textContent = this.autoScanEnabled() ? 'Enter checks the word'
-                : words.length < 3 ? 'Space adds a letter'
+            hint.textContent = this.autoScanEnabled() ? select + ' checks the word'
+                : words.length < 3 ? scan + ' adds a letter'
                 : item?.n === this.runLength(this.startR, this.startC, this.dirIndex)
-                    ? 'Enter checks · Space goes to Back' : 'Space adds · Enter checks';
+                    ? select + ' checks · ' + scan + ' goes to Back' : scan + ' adds · ' + select + ' checks';
             prompt.append(hint);
         }
     }
@@ -1492,9 +1501,10 @@ class WordSearchGame {
         const {r, c} = this.pathCell(n - 1);
         const letter = this.grid[r][c];
         if (n > 1) return letter;
+        const {scan, select} = window.NarbeSwitchInput.hints();
         return letter + (this.autoScanEnabled()
-            ? '. Press Enter on the last letter.'
-            : '. Space adds a letter. Enter checks the word.');
+            ? '. Press ' + select + ' on the last letter.'
+            : '. ' + scan + ' adds a letter. ' + select + ' checks the word.');
     }
 
     announcePhaseItem() {
